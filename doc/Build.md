@@ -4,7 +4,7 @@ These are the build steps for Windows, MacOS and Linux. Depending on your hardwa
 ## 0. Prerequisites
 
 ### Windows
- - `Microsoft Visual Studio`
+ - `Microsoft Visual Studio` with the Desktop development with C++ workload and the C++ ATL for x64/x86 component matching the installed MSVC toolset.
  - `CMake`
  - `git`.
 ### MacOS

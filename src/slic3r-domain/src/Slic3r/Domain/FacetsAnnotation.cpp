@@ -51,6 +51,7 @@ void FacetsAnnotation::reset()
 {
     this->triangle_splitting_data.triangles_to_split.clear();
     this->triangle_splitting_data.bitstream.clear();
+    this->triangle_splitting_data.reset_used_states();
     this->touch();
 }
 
