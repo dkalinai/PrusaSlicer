@@ -253,6 +253,15 @@ static std::optional<Biz::Slicing::Error> check_extruders(
             if (volume_extruder && !accepts_extruder(*volume_extruder, 0)) {
                 result.push_back("extruder");
             }
+            const auto& used_states = volume->mm_segmentation_facets.get_data().used_states;
+            for (size_t slot = 1; slot < used_states.size(); ++slot) {
+                if (used_states[slot] && slot > slot_count
+                    && !is_virtual_extruder(static_cast<unsigned int>(slot), config.virtual_extruders))
+                {
+                    result.push_back("extruder");
+                    break;
+                }
+            }
         }
 
         for (const VolumeSettings& height_range_settings :

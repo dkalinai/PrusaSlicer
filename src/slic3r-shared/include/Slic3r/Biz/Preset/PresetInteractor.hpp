@@ -161,6 +161,10 @@ public:
         Domain::SelectionId config_container_id
     );
     void initialize_config_container_with_default(Domain::ConfigContainer& cc);
+    tl::expected<void, std::string> initialize_config_container_with_printer(
+        Domain::ConfigContainer& cc,
+        const Domain::Preset::HwPrinterConfig& printer
+    );
     void initialize_config_container_with_selected(Domain::ConfigContainer& cc);
 
     const Domain::Preset::HwPrinterConfig& current_printer_config() const;

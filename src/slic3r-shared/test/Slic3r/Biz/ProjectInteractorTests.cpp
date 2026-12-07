@@ -10,6 +10,8 @@
 #include "Slic3r/Biz/AppInstance/AppInstanceMessageHandlerFactory.hpp"
 #include "Slic3r/Biz/Connect/ConnectMessageHandler.hpp"
 #include "Slic3r/Biz/Preset/PrinterPresetSelector.hpp"
+#include "Slic3r/Biz/Preset/HwConfigEvaluator.hpp"
+#include "Slic3r/Biz/Slicing/TestUtils.hpp"
 #include "Slic3r/Biz/JsonValueJson.hpp"
 #include "Slic3r/Biz/Network/MockHttp.hpp"
 #include "Slic3r/Biz/Network/MockHttpFactory.hpp"
@@ -430,6 +432,90 @@ TEST_CASE_METHOD(
     CHECK(current_hw_config().name == hw_config_name);
     CHECK(selected_config_container().physical_printer_selection().uuid == printer.uuid);
     CHECK(runtime_printer_count() == 1);
+}
+
+TEST_CASE_METHOD(
+    PhysicalPrinterFromProjectFixture,
+    "New projects prefer added hardware and recover from an unusable selection",
+    "[ProjectInteractor][PhysicalPrinter][preset]"
+)
+{
+    auto& presets = project_interactor->preset_interactor();
+    const auto item = std::ranges::find_if(presets.printer_configs().items(), [](const auto& p) {
+        return p.hw_printer_config_name.starts_with("XL 2T");
+    });
+    REQUIRE(item != presets.printer_configs().items().end());
+    presets.select_printer_config(item->hw_printer_config_id);
+    auto expected = current_hw_config();
+    REQUIRE(expected.tool_count > 1);
+    const auto& vendor = workbench.preset_bundle().vendor_bundles.at(expected.vendor_id).vendor_data;
+    Slic3r::Biz::Preset::HwConfigEvaluator evaluator;
+    const std::string sheet_id = expected.sheet.id == "satin" ? "pei_smooth" : "satin";
+    for (const auto& sheet : evaluator.iterate_sheets(expected, vendor.defs.at(expected.technology).sheets)) {
+        if (sheet.id == sheet_id) {
+            expected.sheet = Slic3r::Biz::Preset::from_def(vendor, sheet);
+            break;
+        }
+    }
+    REQUIRE(expected.sheet.id == sheet_id);
+    const auto uuid = create_stored_printer("My printer", expected);
+    CHECK(current_hw_config().sheet == expected.sheet);
+
+    project_interactor->new_project();
+    CHECK(current_hw_config().model == expected.model);
+    CHECK(current_hw_config().tool_count == expected.tool_count);
+    CHECK(current_hw_config().sheet == expected.sheet);
+    CHECK(selected_config_container().physical_printer_selection().uuid == uuid);
+
+    PhysicalPrinterConfig backup;
+    backup.payload = FileSystemExport{false};
+    backup.name = "Other added printer";
+    backup.hw_config = expected;
+    const auto backup_uuid = physical_printers().save_physical_printer(backup);
+    stored_uuids.push_back(backup_uuid);
+
+    PhysicalPrinterConfig stale;
+    stale.payload = FileSystemExport{false};
+    stale.name = "Removed printer model";
+    stale.uuid = uuid;
+    stale.hw_config = expected;
+    stale.hw_config->model.model = "not-installed";
+    physical_printers().save_physical_printer(stale);
+    physical_printers().remember_used_printer(uuid);
+    project_interactor->new_project();
+    CHECK(current_hw_config().model == expected.model);
+    CHECK(selected_config_container().physical_printer_selection().uuid == backup_uuid);
+}
+
+TEST_CASE_METHOD(
+    PhysicalPrinterFromProjectFixture,
+    "Geometry-only projects use added printers without overriding native project hardware",
+    "[ProjectInteractor][PhysicalPrinter][3mf]"
+)
+{
+    const auto original = current_hw_config();
+    const fs::path native = store_selected_project();
+    auto& presets = project_interactor->preset_interactor();
+    const auto item = std::ranges::find_if(presets.printer_configs().items(), [](const auto& p) {
+        return p.hw_printer_config_name.starts_with("XL 2T");
+    });
+    REQUIRE(item != presets.printer_configs().items().end());
+    presets.select_printer_config(item->hw_printer_config_id);
+    const auto added_hw = current_hw_config();
+    const auto uuid = create_stored_printer("Added printer", added_hw);
+
+    Project geometry;
+    geometry.model() = Slic3r::Test::generate_cubes(1, 1);
+    const auto foreign = temp_dir / "geometry.3mf";
+    Slic3r::store_3mf(foreign.string(), geometry);
+    load(foreign);
+    CHECK(current_hw_config().model == added_hw.model);
+    CHECK(current_hw_config().tool_count == added_hw.tool_count);
+    CHECK(selected_config_container().physical_printer_selection().uuid == uuid);
+
+    load(native);
+    CHECK(current_hw_config().model == original.model);
+    CHECK(current_hw_config().tool_count == original.tool_count);
 }
 
 TEST_CASE_METHOD(

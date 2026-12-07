@@ -3,6 +3,7 @@
 #include "Slic3r/Biz/Algorithms/ZipArchive.hpp"
 #include "Slic3r/Biz/FileLoadingLogic.hpp"
 #include "Slic3r/Biz/Format/3mf.hpp"
+#include "Slic3r/Biz/Format/3mf/LegacyPaintingCompat.hpp"
 #include "Slic3r/Biz/Slicing/TestUtils.hpp"
 #include "Slic3r/Domain/Model.hpp"
 #include "Slic3r/Domain/Project.hpp"
@@ -65,6 +66,8 @@ namespace {
 
 constexpr size_t STATE_TYPE_NONE = static_cast<size_t>(TriangleStateType::NONE);
 
+void write_bambu_3mf(const fs::path& path, const std::string& paint_attributes, const std::string& part_slot = "4");
+
 void paint_facets(
     ModelVolume& volume,
     FacetsAnnotation ModelVolume::* facets_member,
@@ -81,6 +84,68 @@ void paint_facets(
 }
 
 } // namespace
+
+TEST_CASE("Foreign 3MF restores triangle painting and multipart material assignments", "[3mf]")
+{
+    std::string attributes = "paint_color=\"0C\"";
+    SECTION("Bambu painting") {}
+    SECTION("Legacy Prusa painting") { attributes = "slic3rpe:mmu_segmentation=\"0C\""; }
+    SECTION("Prusa painting takes precedence regardless of attribute order") {
+        attributes = "paint_color=\"8\" slic3rpe:mmu_segmentation=\"0C\"";
+    }
+    SECTION("Empty Prusa painting falls back to Bambu painting") {
+        attributes = "slic3rpe:mmu_segmentation=\"\" paint_color=\"0C\"";
+    }
+    const fs::path dir = fs::temp_directory_path() / fs::unique_path("slic3r-bambu-%%%%-%%%%");
+    fs::create_directories(dir);
+    const fs::path file = dir / "foreign.3mf";
+    write_bambu_3mf(file, attributes);
+    const auto loaded = load_3mf(file.string());
+    boost::system::error_code cleanup_error;
+    fs::remove_all(dir, cleanup_error);
+
+    CHECK(loaded.config_containers_data.empty());
+    REQUIRE(loaded.model.objects.size() == 1);
+    const auto& object = *loaded.model.objects.front();
+    CHECK(object.object_settings.items.opt("extruder").get<int>() == 2);
+    REQUIRE(object.volumes.size() == 2);
+    CHECK_FALSE(object.volumes[0]->volume_settings.overrides.get("extruder").has_value());
+    REQUIRE(object.volumes[1]->volume_settings.overrides.get("extruder").has_value());
+    CHECK(object.volumes[1]->volume_settings.overrides.get("extruder")->get<int>() == 4);
+    for (const auto* volume : object.volumes) {
+        CHECK(volume->mm_segmentation_facets.get_triangle_as_string(0) == "0C");
+        CHECK(volume->mm_segmentation_facets.get_data().used_states[3]);
+        CHECK(volume->mm_segmentation_facets.get_data().used_states[0]);
+        CHECK_FALSE(volume->is_fully_mm_painted());
+    }
+}
+
+TEST_CASE("Foreign 3MF rejects invalid material indices rather than dropping assignments", "[3mf]")
+{
+    const fs::path dir = fs::temp_directory_path() / fs::unique_path("slic3r-bambu-invalid-%%%%-%%%%");
+    fs::create_directories(dir);
+    const fs::path file = dir / "foreign.3mf";
+    for (const std::string slot : {"-1", "256", "2junk"}) {
+        write_bambu_3mf(file, "paint_color=\"4\"", slot);
+        CHECK_THROWS_AS(load_3mf(file.string()), Loaded3MFException);
+    }
+    boost::system::error_code cleanup_error;
+    fs::remove_all(dir, cleanup_error);
+}
+
+TEST_CASE("Inline triangle painting validates complete encoded trees", "[3mf]")
+{
+    using format_3MF::Legacy::is_valid_triangle_painting;
+    CHECK(is_valid_triangle_painting(""));
+    CHECK(is_valid_triangle_painting("0C"));
+    CHECK(is_valid_triangle_painting("8C")); // Extruder11.
+    CHECK(is_valid_triangle_painting("841")); // Split root, two leaves.
+    CHECK_FALSE(is_valid_triangle_painting("C"));
+    CHECK_FALSE(is_valid_triangle_painting("EC"));
+    CHECK_FALSE(is_valid_triangle_painting("F"));
+    CHECK_FALSE(is_valid_triangle_painting("44"));
+    CHECK_FALSE(is_valid_triangle_painting("not-hex"));
+}
 
 TEST_CASE("3MF round trip restores used_states of painted volumes - NONE", "[3mf]")
 {
@@ -345,6 +410,49 @@ void append_box(std::ostream& vertices, std::ostream& triangles, int first_verte
     for (const auto& f : faces)
         triangles << "<triangle v1=\"" << first_vertex_id + f[0] << "\" v2=\"" << first_vertex_id + f[1]
                   << "\" v3=\"" << first_vertex_id + f[2] << "\"/>\n";
+}
+
+void write_bambu_3mf(const fs::path& path, const std::string& paint_attributes, const std::string& part_slot)
+{
+    std::ostringstream vertices, triangles;
+    append_box(vertices, triangles, 0, Vec3d{0., 0., 0.}, Vec3d{10., 10., 10.});
+    std::string painted = triangles.str();
+    painted.insert(painted.find("<triangle ") + 10, paint_attributes + " ");
+    const std::string header =
+        "<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" "
+        "xmlns:p=\"http://schemas.microsoft.com/3dmanufacturing/production/2015/06\" "
+        "xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\">";
+    const std::string model = header +
+        "<metadata name=\"Application\">BambuStudio-02.06.00.51</metadata>"
+        "<resources><object id=\"3\" type=\"model\"><components>"
+        "<component p:path=\"/3D/Objects/parts.model\" objectid=\"1\"/>"
+        "<component p:path=\"/3D/Objects/parts.model\" objectid=\"2\"/>"
+        "</components></object></resources><build><item objectid=\"3\"/></build></model>";
+    const std::string mesh = "<mesh><vertices>" + vertices.str() +
+        "</vertices><triangles>" + painted + "</triangles></mesh>";
+    const std::string parts = header + "<resources><object id=\"1\" type=\"model\">" + mesh +
+        "</object><object id=\"2\" type=\"model\">" + mesh + "</object></resources></model>";
+    const std::string settings =
+        "<config><object id=\"3\"><metadata key=\"extruder\" value=\"2\"/>"
+        "<part id=\"1\"/><part id=\"2\"><metadata key=\"extruder\" value=\"" + part_slot +
+        "\"/></part></object></config>";
+    const std::string relationships =
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Target=\"/3D/3dmodel.model\" Id=\"rel-1\" "
+        "Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>";
+    Algorithms::ZipArchive archive = Algorithms::ZipArchive::open(path.string(), Algorithms::ZipArchive::Mode::Write);
+    REQUIRE(archive.is_open());
+    for (const auto& [name, data] : std::vector<std::pair<std::string, std::string>>{
+             {"[Content_Types].xml", "<Types/>"},
+             {"_rels/.rels", relationships},
+             {"3D/3dmodel.model", model},
+             {"3D/Objects/parts.model", parts},
+             {"Metadata/model_settings.config", settings},
+             {"Metadata/project_settings.config", R"({"machine_start_gcode":"FOREIGN_MACHINE_GCODE"})"}})
+    {
+        REQUIRE(archive.add_entry(name, data.data(), data.size()));
+    }
+    REQUIRE(archive.close());
 }
 
 // Writes a 3mf with a single object made of a part and a modifier, laid out the way

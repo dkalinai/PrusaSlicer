@@ -157,7 +157,7 @@ Domain::SelectionId ProjectInteractor::new_project_with_modification(
     {
         InvokeLaterBag bag;
         project_id = add_project(std::move(project), bag);
-        m_preset_interactor.initialize_config_container_with_default(config_container);
+        m_physical_printer_interactor.initialize_new_config_container(config_container);
 
         Domain::Project& added_project{m_workbench.project(project_id)};
         initialize_bed(project_id, config_container.id().id, added_project.bed_container());
@@ -215,7 +215,7 @@ tl::expected<SelectionId, std::string> ProjectInteractor::do_load_project(
         if (added_project.config_containers().empty()) {
             added_project.config_containers().emplace_back(std::make_unique<ConfigContainer>());
             ConfigContainer* config_container = added_project.config_containers().back().get();
-            m_preset_interactor.initialize_config_container_with_default(*config_container);
+            m_physical_printer_interactor.initialize_new_config_container(*config_container);
         }
 
         for (std::unique_ptr<ConfigContainer>& config_container : added_project.config_containers())

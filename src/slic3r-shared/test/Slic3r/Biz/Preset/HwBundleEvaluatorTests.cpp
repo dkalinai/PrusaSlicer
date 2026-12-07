@@ -14,6 +14,7 @@
 
 #include "Slic3r/Directories.hpp"
 #include "Slic3r/Biz/Preset/HwBundleEvaluator.hpp"
+#include "Slic3r/Biz/Preset/HwConfigEvaluator.hpp"
 
 #include "Slic3r/Biz/PhysicalPrinter/PhysicalPrinterConfig.hpp"
 #include "Slic3r/Biz/Preset/IO/HwConfigConnectJson.hpp"
@@ -120,4 +121,24 @@ TEST_CASE_METHOD(
         ++evaluated;
     }
     CHECK(evaluated == 3);
+}
+
+TEST_CASE_METHOD(HwBundleEvaluatorFixture, "External printer evaluation preserves its selected sheet", "[preset][sheet]")
+{
+    const auto& bundle = workbench.preset_bundle();
+    const auto& vendor = bundle.vendor_bundles.begin()->second;
+    REQUIRE_FALSE(vendor.printer_configs.empty());
+    auto external = vendor.printer_configs.front();
+    Biz::Preset::HwConfigEvaluator evaluator;
+    size_t tested = 0;
+    for (const auto& sheet : evaluator.iterate_sheets(external, vendor.vendor_data.defs.at(external.technology).sheets)) {
+        external.sheet = Biz::Preset::from_def(vendor.vendor_data, sheet);
+        const auto result = Biz::Preset::HwBundleEvaluator{bundle}.evaluate_config(external);
+        REQUIRE(result.has_value());
+        CHECK(result->sheet == external.sheet);
+        ++tested;
+    }
+    REQUIRE(tested > 1);
+    external.sheet.id = "missing-sheet";
+    CHECK_FALSE(Biz::Preset::HwBundleEvaluator{bundle}.evaluate_config(external).has_value());
 }

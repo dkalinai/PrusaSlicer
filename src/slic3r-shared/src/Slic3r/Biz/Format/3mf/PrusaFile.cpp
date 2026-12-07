@@ -846,6 +846,12 @@ void load(const json &facets_json_arr, const VolumeMap &volume_map, Read3mfIssue
             return;
         }
 
+        // Native JSON is authoritative, including when its painting version is unsupported.
+        // Do not append it to the compatibility attributes read from the mesh.
+        for (ModelVolume* mv : volumes) {
+            (mv->*facets_member).reset();
+        }
+
         if (!is_painting_version_supported(volume_facets, version_key, max_supported_version)) {
             skipped_painting_names.insert(name);
             return;

@@ -682,6 +682,27 @@ TEST_CASE("Apply rejects invalid extruders", "[PrintApply]") {
         Biz::Slicing::build_metadata_serializer(metadata, preset_metadata, config)
     );
     REQUIRE(std::holds_alternative<Changed>(result.status));
+
+    // Imported painting must not silently fall back to the default material.
+    auto& painting = model.objects.front()->volumes.front()->mm_segmentation_facets;
+    painting.set_triangle_from_string(0, "1C"); // Material slot 4, only 3 configured.
+    result = print.update(
+        model, config, bed_instance, preset_metadata,
+        Biz::Slicing::build_metadata_serializer(metadata, preset_metadata, config)
+    );
+    REQUIRE(std::holds_alternative<InvalidData>(result.status));
+    const auto& painting_errors = std::get<InvalidData>(result.status).errors;
+    REQUIRE(painting_errors.size() == 1);
+    CHECK(painting_errors.front().code == ErrorCode::InvalidExtruders);
+    CHECK(painting_errors.front().item_keys == std::vector<std::string>{"extruder"});
+
+    painting.reset();
+    painting.set_triangle_from_string(0, "0C"); // Material slot 3 is available.
+    result = print.update(
+        model, config, bed_instance, preset_metadata,
+        Biz::Slicing::build_metadata_serializer(metadata, preset_metadata, config)
+    );
+    CHECK_FALSE(std::holds_alternative<InvalidData>(result.status));
 }
 
 SCENARIO("Print: Object containing a degenerate planar volume", "[PrintApply]")

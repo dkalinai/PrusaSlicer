@@ -11,6 +11,21 @@ What ends up in the slicer:
 | **shapes only** | Any 3MF settings are dropped |
 | **nothing** | Nothing is placed on the plate |
 
+Geometry-only imports retain Bambu Studio/Orca triangle painting (`paint_color`) and legacy
+Prusa triangle painting (`slic3rpe:mmu_segmentation`). Bambu multipart object/part material
+assignments are also retained. Material numbers map one-to-one to the selected printer's
+material slots, not to Bambu AMS hardware. Source colour palettes, machine profiles, temperatures,
+and G-code are not imported. If an assigned or painted material has no physical or declared
+virtual slot, slicing reports an invalid extruder instead of silently printing it with the
+default material; select/remap the materials before slicing.
+
+New projects, including foreign 3MFs opened as projects, prefer the currently selected added
+printer, then the last-used added printer, then another usable added printer. Explicit printer
+selection is remembered across starts. Unavailable, stale, and project-only runtime printers
+are skipped; with none available, the bundled default is retained and the fallback is logged.
+Connect printers can be used once their hardware data is available and the account is signed in.
+Native projects retain their saved hardware, regardless of the new-project default.
+
 ---
 
 ## 1. Printables link, slicer closed

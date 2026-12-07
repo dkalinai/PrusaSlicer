@@ -2,6 +2,9 @@
 
 #include <memory>
 #include <set>
+#include <charconv>
+#include <climits>
+#include <pugixml.hpp>
 
 #include <boost/algorithm/string/predicate.hpp> // iends_with
 #include <boost/filesystem.hpp> // storing exception
@@ -375,6 +378,13 @@ bool move_mesh(CT_Object& object_3mf, ST_Unit unit, ModelObject& temp_object, Ob
 
         // copy name of volume
         vol->name = object_3mf.name;
+        for (const auto& [triangle_id, paint] : object_3mf.mesh.mm_segmentation) {
+            vol->mm_segmentation_facets.set_triangle_from_string(triangle_id, paint);
+        }
+        if (object_3mf.mesh.mm_segmentation.size() < vol->mesh().facets_count()) {
+            vol->mm_segmentation_facets.triangle_splitting_data.used_states[0] = true;
+        }
+        vol->mm_segmentation_facets.shrink_to_fit();
 
         PathId path_id{object_3mf.id, path ? *path : std::string()};
         // object id should be unique and not rewrite data in map
@@ -637,6 +647,92 @@ const CT_Object* get_object(const PathId& path_id, const LoadedModel& loaded_mod
     return &(*obj_it);
 }
 
+std::optional<int> load_bambu_material_assignments(ZipArchive& archive, const ModelMap& model_map)
+{
+    const int index = archive.locate_file("Metadata/model_settings.config");
+    if (index < 0)
+        return std::nullopt;
+    auto fail = [](const std::string& detail) {
+        throw Loaded3MFException(Read3mfIssue(
+            Read3mfIssueType::unknown, "Cannot import 3MF material assignments: " + detail
+        ));
+    };
+    mz_zip_archive_file_stat stat;
+    if (!archive.stat_file(index, stat)) {
+        fail("cannot read model_settings.config");
+    }
+    std::string buffer(static_cast<size_t>(stat.m_uncomp_size), '\0');
+    if (!archive.extract_entry_to(index, buffer.data(), buffer.size())) {
+        fail("cannot extract model_settings.config");
+    }
+    pugi::xml_document doc;
+    if (const auto result = doc.load_buffer(buffer.data(), buffer.size()); !result) {
+        fail(result.description());
+    }
+    auto integer = [&](const char* text, int min, int max) {
+        const std::string_view input{text};
+        int value = 0;
+        const auto result = std::from_chars(input.data(), input.data() + input.size(), value);
+        if (result.ec != std::errc{} || result.ptr != input.data() + input.size()
+            || value < min || value > max)
+        {
+            fail("invalid material or object index '" + std::string(input) + "'");
+        }
+        return value;
+    };
+    // Whitelist only names and ordinal material slots. Never transfer machine profiles or G-code.
+    for (const auto& object : doc.child("config").children("object")) {
+        const auto id = static_cast<ST_ResourceID>(integer(object.attribute("id").value(), 1, INT_MAX));
+        const auto object_it = model_map.build.find(PathId{id});
+        if (object_it == model_map.build.end()) {
+            fail("object " + std::to_string(id) + " is missing from the build");
+        }
+        for (const auto& metadata : object.children("metadata")) {
+            const std::string_view key = metadata.attribute("key").value();
+            if (key == "extruder") {
+                const int slot = integer(metadata.attribute("value").value(), 0, 255);
+                for (auto* model_object : object_it->second)
+                    model_object->object_settings.items.opt("extruder").set(slot);
+            } else if (key == "name") {
+                for (auto* model_object : object_it->second)
+                    model_object->name = metadata.attribute("value").value();
+            }
+        }
+        for (const auto& part : object.children("part")) {
+            const auto part_id = static_cast<ST_ResourceID>(integer(part.attribute("id").value(), 1, INT_MAX));
+            std::set<ModelVolume*> volumes;
+            std::set<std::string> paths;
+            for (const auto& [path_id, mapped_volumes] : model_map.volumes) {
+                if (path_id.id != part_id)
+                    continue;
+                for (auto* volume : mapped_volumes) {
+                    if (std::ranges::any_of(object_it->second, [&](const auto* model_object) {
+                        return std::ranges::find(model_object->volumes, volume) != model_object->volumes.end();
+                    })) {
+                        volumes.insert(volume);
+                        paths.insert(path_id.path);
+                    }
+                }
+            }
+            if (volumes.empty() || paths.size() != 1) {
+                fail("missing or ambiguous part " + std::to_string(part_id));
+            }
+            for (const auto& metadata : part.children("metadata")) {
+                const std::string_view key = metadata.attribute("key").value();
+                if (key == "extruder") {
+                    const int slot = integer(metadata.attribute("value").value(), 0, 255);
+                    for (auto* volume : volumes)
+                        volume->volume_settings.overrides.set("extruder", slot);
+                } else if (key == "name") {
+                    for (auto* volume : volumes)
+                        volume->name = metadata.attribute("value").value();
+                }
+            }
+        }
+    }
+    return index;
+}
+
 } // namespace
 
 namespace Slic3r {
@@ -695,6 +791,11 @@ Loaded3MF load_3mf(const std::string& filepath_3mf)
     }
 
     PrusaFilesResult prusa_files_result = load_prusa_files(archive, model_map, collected_issues);
+    if (prusa_files_result.config_containers_data.empty()) {
+        if (auto index = load_bambu_material_assignments(archive, model_map)) {
+            prusa_files_result.used_file_indices.at(*index) = true;
+        }
+    }
 
     std::vector<bool>& used_files = prusa_files_result.used_file_indices;
     assert(used_files.size() == archive.get_num_files());
