@@ -78,7 +78,7 @@ void outp(const T& arg, const ArgsT&... args)
 
 struct ProjectInteractorFixture
 {
-    ProjectInteractorFixture()
+    explicit ProjectInteractorFixture(fs::path data_dir = Tests::get_datadir())
     {
         using namespace Slic3r::Biz;
         namespace fs = boost::filesystem;
@@ -91,9 +91,7 @@ struct ProjectInteractorFixture
         );
         PlatformServices::instance().set_job_manager(std::make_unique<JobManager>(dispatcher));
 
-        Slic3r::set_data_dir(Tests::get_datadir().string());
-
-        auto data_dir = Tests::get_datadir();
+        Slic3r::set_data_dir(data_dir.string());
 
         project_interactor = std::make_unique<Slic3r::Biz::ProjectInteractor>(
             workbench,
@@ -319,7 +317,8 @@ using Slic3r::Biz::PhysicalPrinter::PhysicalPrinterInteractor;
 
 struct PhysicalPrinterFromProjectFixture : public ProjectInteractorFixture
 {
-    PhysicalPrinterFromProjectFixture()
+    explicit PhysicalPrinterFromProjectFixture(fs::path data_dir = Tests::get_datadir()) :
+        ProjectInteractorFixture(std::move(data_dir))
     {
         fs::create_directories(temp_dir);
         project_interactor->new_project();
@@ -348,6 +347,21 @@ struct PhysicalPrinterFromProjectFixture : public ProjectInteractorFixture
     const Slic3r::Domain::Preset::HwPrinterConfig& current_hw_config()
     {
         return project_interactor->preset_interactor().current_printer_config();
+    }
+
+    void select_two_tool_printer()
+    {
+        auto& presets = project_interactor->preset_interactor();
+        const auto& items = presets.printer_configs().items();
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& config =
+                workbench.preset_bundle().printer_configs.at(items.at(i).hw_printer_config_id);
+            if (config.model.model == "XL" && config.tool_count == 2 && config.feeders.empty()) {
+                presets.select_printer_config(items.at(i).hw_printer_config_id);
+                return;
+            }
+        }
+        FAIL("XL 2T printer configuration missing from fixture");
     }
 
     std::string create_stored_printer(
@@ -410,6 +424,13 @@ struct PhysicalPrinterFromProjectFixture : public ProjectInteractorFixture
     std::vector<std::string> stored_uuids;
 };
 
+struct AddedPrinterProjectFixture : PhysicalPrinterFromProjectFixture
+{
+    AddedPrinterProjectFixture() :
+        PhysicalPrinterFromProjectFixture(Tests::get_datadir() / "hw_config_connect")
+    {}
+};
+
 } // namespace
 
 TEST_CASE_METHOD(
@@ -435,17 +456,12 @@ TEST_CASE_METHOD(
 }
 
 TEST_CASE_METHOD(
-    PhysicalPrinterFromProjectFixture,
+    AddedPrinterProjectFixture,
     "New projects prefer added hardware and recover from an unusable selection",
     "[ProjectInteractor][PhysicalPrinter][preset]"
 )
 {
-    auto& presets = project_interactor->preset_interactor();
-    const auto item = std::ranges::find_if(presets.printer_configs().items(), [](const auto& p) {
-        return p.hw_printer_config_name.starts_with("XL 2T");
-    });
-    REQUIRE(item != presets.printer_configs().items().end());
-    presets.select_printer_config(item->hw_printer_config_id);
+    select_two_tool_printer();
     auto expected = current_hw_config();
     REQUIRE(expected.tool_count > 1);
     const auto& vendor = workbench.preset_bundle().vendor_bundles.at(expected.vendor_id).vendor_data;
@@ -488,19 +504,14 @@ TEST_CASE_METHOD(
 }
 
 TEST_CASE_METHOD(
-    PhysicalPrinterFromProjectFixture,
+    AddedPrinterProjectFixture,
     "Geometry-only projects use added printers without overriding native project hardware",
     "[ProjectInteractor][PhysicalPrinter][3mf]"
 )
 {
     const auto original = current_hw_config();
     const fs::path native = store_selected_project();
-    auto& presets = project_interactor->preset_interactor();
-    const auto item = std::ranges::find_if(presets.printer_configs().items(), [](const auto& p) {
-        return p.hw_printer_config_name.starts_with("XL 2T");
-    });
-    REQUIRE(item != presets.printer_configs().items().end());
-    presets.select_printer_config(item->hw_printer_config_id);
+    select_two_tool_printer();
     const auto added_hw = current_hw_config();
     const auto uuid = create_stored_printer("Added printer", added_hw);
 
