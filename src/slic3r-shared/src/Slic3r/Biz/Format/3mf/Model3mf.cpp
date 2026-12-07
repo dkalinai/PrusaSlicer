@@ -312,6 +312,8 @@ void process_triangle_atts(LoadedModelFile &model, const XML_Char **atts, int nu
     std::vector<Domain::Index3>& triangles = model.model->resource.objects.back().mesh.its.indices;
     triangles.emplace_back();
     Domain::Index3 &triangle = triangles.back();
+    const char* legacy_paint = nullptr;
+    const char* bambu_paint = nullptr;
     for (int a = 0, i = 0; a < num_atts; a += 2, ++i) {
         const XML_Char *name = atts[a];
         const XML_Char *value = atts[a+1];
@@ -327,13 +329,27 @@ void process_triangle_atts(LoadedModelFile &model, const XML_Char **atts, int nu
             } else if (::strcmp(name, V3_ATTR) == 0) {
                 triangle[2] = parse_int(value);
             } else if (::strcmp(name, Legacy::MM_SEGMENTATION_ATTR) == 0) {
-                // Dual-written for 2.x readers (see store_meshes()). This reader gets the
-                // same data from Metadata/Slic3r_facets_annotation.json, so just ignore it here.
+                legacy_paint = value;
+            } else if (::strcmp(name, "paint_color") == 0) {
+                bambu_paint = value;
             } else {
                 collected_issues.add_issue(Read3mfIssue(Read3mfIssueType::model_triangle_unknown_attr,
                     std::string(name), std::string(value)));
             }
         }
+    }
+    // Match the 2.x reader: a nonempty Prusa attribute takes precedence over Bambu's alias.
+    const std::string paint = legacy_paint && *legacy_paint ? legacy_paint :
+                             bambu_paint ? bambu_paint : "";
+    if (!Legacy::is_valid_triangle_painting(paint)) {
+        throw Loaded3MFException(Read3mfIssue(
+            Read3mfIssueType::unknown, "Invalid multi-material triangle painting."
+        ));
+    }
+    if (!paint.empty()) {
+        model.model->resource.objects.back().mesh.mm_segmentation.emplace_back(
+            static_cast<int>(triangles.size() - 1), paint
+        );
     }
 }
 

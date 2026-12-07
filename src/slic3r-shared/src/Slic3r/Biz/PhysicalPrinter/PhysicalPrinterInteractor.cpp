@@ -259,11 +259,47 @@ bool PhysicalPrinterInteractor::select_uuid_internal(const std::string& uuid)
         return false;
     }
     m_explicit_selection = true;
+    if (!m_observable_list.at(index_of(uuid)).is_runtime) {
+        set_last_used(uuid);
+    }
 
     this->invoke_listeners<IPhysicalPrinterChangedListener>(
         [](auto* listener) { listener->on_physical_printer_picked(); }
     );
     return true;
+}
+
+void PhysicalPrinterInteractor::initialize_new_config_container(Domain::ConfigContainer& config_container)
+{
+    std::vector<size_t> candidates;
+    for (const std::string& uuid : {m_selected_uuid, m_last_used_uuid}) {
+        if (auto index = find_index(uuid);
+            index && std::ranges::find(candidates, *index) == candidates.end())
+        {
+            candidates.push_back(*index);
+        }
+    }
+    for (size_t i = 0; i < m_observable_list.size(); ++i) {
+        if (std::ranges::find(candidates, i) == candidates.end()) {
+            candidates.push_back(i);
+        }
+    }
+    for (size_t index : candidates) {
+        const auto& printer = m_observable_list.at(index);
+        if (printer.is_runtime || !printer.hw_config.has_value() || !can_be_selected_at(index)) {
+            continue;
+        }
+        auto result = m_preset_interactor.initialize_config_container_with_printer(
+            config_container, *printer.hw_config
+        );
+        if (result.has_value()) {
+            config_container.physical_printer_selection() = {printer.uuid, printer.name};
+            return;
+        }
+        SPDLOG_WARN("Cannot initialize new project with printer '{}': {}", printer.name, result.error());
+    }
+    SPDLOG_INFO("No usable added printer is available; using a bundled printer for the new project");
+    m_preset_interactor.initialize_config_container_with_default(config_container);
 }
 
 void PhysicalPrinterInteractor::select_default()

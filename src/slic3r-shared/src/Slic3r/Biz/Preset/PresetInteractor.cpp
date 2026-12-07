@@ -895,8 +895,8 @@ PresetInteractorConfigContainerContext& PresetInteractor::initialize_config_cont
 
 void PresetInteractor::initialize_config_container_with_default(Domain::ConfigContainer& cc)
 {
-    const static std::string selected_printer_name =
-        "Prusa CORE One"; //"SL1S SPEED";//"Prusa MK4S";
+    // Used only when no added printer can initialize a new project.
+    const static std::string selected_printer_name = "Prusa CORE One";
     const auto& preset_bundle     = m_workbench.preset_bundle();
 
     std::vector<PresetItem> items;
@@ -913,10 +913,10 @@ void PresetInteractor::initialize_config_container_with_default(Domain::ConfigCo
         );
     }
 
-    ASSERT(items.size() > 0);
-
-    auto filter_pred = [](const PresetItem& p)
-    {
+    if (items.empty()) {
+        PANIC("No printer presets available for a new project");
+    }
+    auto filter_pred = [](const PresetItem& p) {
         return p.hw_printer_config_name.starts_with(selected_printer_name)
             && p.origin == Domain::Preset::PresetOrigin::System;
     };
@@ -926,6 +926,48 @@ void PresetInteractor::initialize_config_container_with_default(Domain::ConfigCo
 
     InvokeLaterBag bag;
     fill_config_container_with_selected_preset(cc, p.hw_printer_config_id, p.id, false, bag);
+}
+
+tl::expected<void, std::string> PresetInteractor::initialize_config_container_with_printer(
+    Domain::ConfigContainer& cc,
+    const Domain::Preset::HwPrinterConfig& printer
+)
+{
+    if (const auto id = find_external_printer_config(printer)) {
+        const auto presets = get_printer_presets_view(m_selected_project_id, *id).items();
+        const auto it = std::ranges::find_if(presets, [](const auto& p) {
+            return p.first.get().origin == Domain::Preset::PresetOrigin::System;
+        });
+        if (it != std::ranges::end(presets)) {
+            InvokeLaterBag bag;
+            fill_config_container_with_selected_preset(cc, *id, (*it).first.get().id, false, bag);
+            return {};
+        }
+    }
+    auto result = evaluate_external_printer_config(printer);
+    if (!result.has_value()) {
+        return tl::unexpected{result.error()};
+    }
+    auto hw_config = std::move(result.value());
+    auto epps = evaluate_presets_for_hw_config(hw_config);
+    auto system_presets = epps | std::views::filter([](const auto& p) {
+        return p.preset.origin == Domain::Preset::PresetOrigin::System;
+    });
+    const auto it = std::ranges::min_element(system_presets, {}, [](const auto& p) {
+        return std::pair{p.preset.name, p.preset.id};
+    });
+    if (it == std::ranges::end(system_presets)) {
+        return tl::unexpected{fmt::format("No printer presets available for '{}'", printer.name)};
+    }
+
+    const std::string preset_id = it->preset.id;
+    auto& bundle = m_workbench.preset_bundle();
+    bundle.printer_configs.emplace(hw_config.id, hw_config);
+    bundle.vendor_bundles.at(hw_config.vendor_id).printer_configs.push_back(hw_config);
+    bundle.evaluated_presets.emplace(hw_config.id, std::move(epps));
+    InvokeLaterBag bag;
+    fill_config_container_with_selected_preset(cc, hw_config.id, preset_id, false, bag);
+    return {};
 }
 
 void PresetInteractor::initialize_config_container_with_selected(Domain::ConfigContainer& cc)
@@ -1006,12 +1048,19 @@ std::optional<std::string> PresetInteractor::find_external_printer_config(
     const Domain::Preset::HwPrinterConfig& printer
 ) const
 {
+    if (printer.tools.size() != printer.tool_count)
+        return std::nullopt;
     auto pred = [this, &printer](
                     const PresetViewElement<Domain::Preset::HwPrinterConfig>& hw_config_pair
                 )
     {
         const auto& hw_config = hw_config_pair.first.get();
-        if (!(printer.model == hw_config.model && printer.tool_count == hw_config.tool_count))
+        if (!(printer.technology == hw_config.technology && printer.model == hw_config.model
+              && printer.tool_count == hw_config.tool_count))
+            return false;
+        if ((!printer.sheet.id.empty() && printer.sheet.id != hw_config.sheet.id)
+            || (!printer.sheet.type.empty() && printer.sheet.type != hw_config.sheet.type)
+            || (!printer.sheet.features.empty() && printer.sheet.features != hw_config.sheet.features))
             return false;
         for (size_t i = 0; i < hw_config.tool_count; i++) {
             if (printer.tools.at(i).id != hw_config.tools.at(i).id) {

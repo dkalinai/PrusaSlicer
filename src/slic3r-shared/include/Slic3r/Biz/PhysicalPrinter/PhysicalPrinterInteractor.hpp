@@ -95,6 +95,9 @@ public:
      */
     void select_default();
 
+    /// Initializes only new/geometry-only projects, never a native project's saved hardware.
+    void initialize_new_config_container(Domain::ConfigContainer& config_container);
+
     /// Persists the printer restored on the next start.
     void remember_used_printer(const std::string& uuid);
 

@@ -104,9 +104,20 @@ HwBundleEvaluator::evaluate_config(const Domain::Preset::HwPrinterConfig& extern
         }
     }
 
-    const auto& vendor_bundle = m_preset_bundle.vendor_bundles.at(vid.vendor_id);
+    const auto vendor_it = m_preset_bundle.vendor_bundles.find(vid.vendor_id);
+    if (vendor_it == m_preset_bundle.vendor_bundles.end()) {
+        return tl::unexpected{fmt::format("Cannot find vendor bundle '{}'", vid.vendor_id)};
+    }
+    const auto& vendor_bundle = vendor_it->second;
     const auto& vendor_data   = vendor_bundle.vendor_data;
-    const auto& defs          = vendor_data.defs.at(external_config.technology);
+    const auto defs_it = vendor_data.defs.find(external_config.technology);
+    if (defs_it == vendor_data.defs.end()) {
+        return tl::unexpected{std::string{"Vendor bundle does not support the printer technology"}};
+    }
+    const auto& defs = defs_it->second;
+    if (external_config.tools.size() != external_config.tool_count) {
+        return tl::unexpected{std::string{"External printer tool count does not match its tools"}};
+    }
     auto template_it          = std::ranges::find_if(
         vendor_data.printer_configs,
         [&](const auto& printer)
@@ -182,6 +193,29 @@ HwBundleEvaluator::evaluate_config(const Domain::Preset::HwPrinterConfig& extern
             )};
         }
         hw_config.feeders[addr] = from_def(vendor_data, *feeder_def);
+    }
+
+    if (external_config.technology == Domain::PrinterTechnology::FFF
+        && (!external_config.sheet.id.empty() || !external_config.sheet.type.empty()))
+    {
+        HwConfigEvaluator evaluator;
+        const Domain::Preset::HwSheetConfigDef* selected_sheet = nullptr;
+        for (const auto& sheet : evaluator.iterate_sheets(hw_config, defs.sheets)) {
+            if (external_config.sheet.id.empty() ? sheet.type == external_config.sheet.type :
+                                                  sheet.id == external_config.sheet.id)
+            {
+                selected_sheet = &sheet;
+                break;
+            }
+        }
+        if (selected_sheet == nullptr) {
+            return tl::unexpected{fmt::format(
+                "Cannot find compatible sheet '{}' (type '{}') for model '{}'",
+                external_config.sheet.id, external_config.sheet.type, external_config.model.model
+            )};
+        }
+        hw_config.sheet = from_def(vendor_data, *selected_sheet);
+        Domain::Preset::override_features(hw_config.sheet.features, external_config.sheet.features);
     }
 
     hw_config.name       = Domain::Preset::suggest_name(hw_config, vendor_data, false);

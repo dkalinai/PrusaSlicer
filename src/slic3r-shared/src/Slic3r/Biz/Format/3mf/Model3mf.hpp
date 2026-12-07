@@ -183,6 +183,7 @@ struct CT_Mesh {
     ///   .. ignore CT_Triangle p1, p2, p3, pid and anyAttribute
     /// </summary>
     indexed_triangle_set its;
+    std::vector<std::pair<int, std::string>> mm_segmentation;
     // its MUST have: Manifold Edges, Consistent Triangle Orientation, Outward-facing normals
     // NOTE: Positive fill rule
     // NOTE: Non-degeneracy - All triangles SHOULD have a non-zero area
